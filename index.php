@@ -1,93 +1,70 @@
-
 <?php
-require_once 'functions.php';
-require_once 'functions.php'; // second call is ignored - no "function already defined" error
+require __DIR__ . '/connect.php';
+require_once __DIR__ . '/functions.php';
 
-// BrainBridge course data
-$featuredCourses = [
-    [
-        "title" => "Computer Science",
-        "description" => "Learn computer fundamentals, programming logic and problem-solving skills.",
-        "image" => "https://www.learncomputerscienceonline.com/wp-content/uploads/2023/05/Introduction-To-Computer-Science-CS-Major.jpg",
-        "alt" => "Students learning computer science",
-        "category" => [
-            "Level" => "Beginner",
-            "Length" => "6 weeks"
-        ]
-    ],
-    [
-        "title" => "Web Development",
-        "description" => "Learn HTML, CSS and JavaScript to build modern websites.",
-        "image" => "https://media.geeksforgeeks.org/wp-content/cdn-uploads/20221222184908/web-development1.png",
-        "alt" => "Students working together",
-        "category" => [
-            "Level" => "Beginner",
-            "Length" => "6 weeks"
-        ]
-    ],
-    [
-        "title" => "Business Studies",
-        "description" => "Understand business management, marketing and basic accounting.",
-        "image" => "https://www.adobe.com/acrobat/hub/media_1af3c051cf3362980b5537ddfcbf216ecc71931b3.jpg?width=1200&format=pjpg&optimize=medium",
-        "alt" => "Study books and materials",
-        "category" => [
-            "Level" => "Intermediate",
-            "Length" => "4 weeks"
-        ]
-    ],
-    [
-        "title" => "Information Technology",
-        "description" => "Explore computer networks, databases and information systems.",
-        "image" => "https://miro.medium.com/1*yMApqCa2hwm5WV-A-IfkKg.jpeg",
-        "alt" => "Students studying information technology",
-        "category" => [
-            "Level" => "Advanced",
-            "Length" => "3 weeks"
-        ]
-    ]
-];
+// ---- 1. Read the search, filter and page from the URL (GET) ----
+$search  = trim($_GET['q'] ?? '');
+$filter  = trim($_GET['filter'] ?? '');
+$page    = max(1, (int) ($_GET['page'] ?? 1));
+$perPage = 10;   // tip: set to 2 while testing so you can see page links
 
-// PHP array functions
-$beginnerCourses = getCoursesByLevel($featuredCourses, "Beginner");
+// Only allow real levels, anything else is ignored
+if (!in_array($filter, COURSE_LEVELS, true)) {
+    $filter = '';
+}
 
-$courseSummaries = getCourseSummaries($featuredCourses);
+// ---- 2. Build the WHERE part. Values go in $params, never into the SQL text ----
+$where  = [];
+$params = [];
 
-$totalWeeks = getTotalWeeks($featuredCourses);
+if ($search !== '') {
+    $where[] = 'm.title LIKE :search';
+    $params['search'] = '%' . $search . '%';
+}
+if ($filter !== '') {
+    $where[] = 'm.level = :filter';
+    $params['filter'] = $filter;
+}
 
+$whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+$fromSql  = ' FROM courses m';
+
+// ---- 3. Count the matching rows, then work out the pages ----
+$count = $pdo->prepare('SELECT COUNT(*)' . $fromSql . $whereSql);
+$count->execute($params);
+$totalRecords = (int) $count->fetchColumn();
+$totalPages   = max(1, (int) ceil($totalRecords / $perPage));
+$page         = min($page, $totalPages);
+$offset       = ($page - 1) * $perPage;
+
+// ---- 4. Fetch only the rows for this page ----
+$sql = 'SELECT m.course_id, m.title, m.description, m.level,
+               m.duration_weeks, m.image_path, m.image_alt'
+     . $fromSql . $whereSql
+     . ' ORDER BY m.course_id DESC LIMIT :limit OFFSET :offset';
+
+$stmt = $pdo->prepare($sql);
+foreach ($params as $key => $value) {
+    $stmt->bindValue(':' . $key, $value);
+}
+$stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
+$stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+$stmt->execute();
+$rows = $stmt->fetchAll();
+
+// ---- 5. The overview sections use ALL courses, not just this page ----
+$allCourses = $pdo->query(
+    'SELECT course_id, title, description, level, duration_weeks, image_path, image_alt
+     FROM courses ORDER BY course_id DESC'
+)->fetchAll();
+
+$beginnerCourses = getCoursesByLevel($allCourses, 'Beginner');
+$courseSummaries = getCourseSummaries($allCourses);
+$totalWeeks      = getTotalWeeks($allCourses);
+
+$pageTitle = 'BrainBridge | Student Learning Platform';
+require __DIR__ . '/header.php';
 ?>
-
-<!DOCTYPE html>
-<html lang="en">
-
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>BrainBridge | Student Learning Platform</title>
-
-    <link rel="stylesheet" href="style.css">
-</head>
-
-<body>
-
-<a class="skip-link" href="#main-content">Skip to main content</a>
-
-<header id="home">
-
-    <nav aria-label="Main navigation">
-        <a href="#home">Home</a>
-        <a href="#courses">Courses</a>
-        <a href="#beginner">Beginner courses</a>
-        <a href="#summary">Course overview</a>
-        <a href="#notes">Study Notes</a>
-        <a href="#tutorials">Tutorials</a>
-    </nav>
-
-    <h1>Welcome to BrainBridge</h1>
-
-    <p>Your Student Learning Resource Platform</p>
-
-</header>
 
 <main id="main-content">
 
@@ -131,7 +108,6 @@ $totalWeeks = getTotalWeeks($featuredCourses);
         </section>
 
 
-        <!-- All Courses Section -->
         <section id="courses">
 
             <h2>Our Courses</h2>
@@ -141,42 +117,60 @@ $totalWeeks = getTotalWeeks($featuredCourses);
                 quality education and develop practical skills.
             </p>
 
+            <form method="get" action="index.php#courses" class="search-form">
+                <input type="search" name="q" placeholder="Search courses"
+                       aria-label="Search courses by title"
+                       value="<?= e($search) ?>">
+
+                <select name="filter" aria-label="Filter by level">
+                    <option value="">All levels</option>
+                    <?php foreach (COURSE_LEVELS as $level): ?>
+                        <option value="<?= e($level) ?>" <?= $filter === $level ? 'selected' : '' ?>>
+                            <?= e($level) ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+
+                <button type="submit">Search</button>
+                <a href="index.php#courses">Reset</a>
+            </form>
+
             <div class="course-grid">
 
-                <?php foreach ($featuredCourses as $course): ?>
+                <?php if (!$rows): ?>
+                    <p>No records found.</p>
+                <?php endif; ?>
 
-                    <article class="course-card">
+                <?php foreach ($rows as $course): ?>
 
-                        <img
-                            src="<?= htmlspecialchars($course['image']) ?>"
-                            alt="<?= htmlspecialchars($course['alt']) ?>">
-
-                        <h3>
-                            <?= htmlspecialchars($course['title']) ?>
-                        </h3>
-
-                        <p>
-                            <?= htmlspecialchars($course['description']) ?>
-                        </p>
-
-                        <span class="course-level">
-                            <?= htmlspecialchars($course['category']['Level']) ?>
-                        </span>
-
-                        <span class="course-duration">
-                            <?= htmlspecialchars($course['category']['Length']) ?>
-                        </span>
-
-                    </article>
+                    <?php $showActions = true; require __DIR__ . '/_card.php'; ?>
 
                 <?php endforeach; ?>
 
             </div>
 
+            <?php if ($totalPages > 1): ?>
+                <div class="pagination">
+                    <?php
+                    for ($i = 1; $i <= $totalPages; $i++) {
+                        $linkParams = ['page' => $i];
+                        if ($search !== '') {
+                            $linkParams['q'] = $search;
+                        }
+                        if ($filter !== '') {
+                            $linkParams['filter'] = $filter;
+                        }
+                        $url = 'index.php?' . http_build_query($linkParams) . '#courses';
+                        $current = $i === $page ? ' class="current" aria-current="page"' : '';
+                        echo '<a' . $current . ' href="' . e($url) . '">' . $i . '</a> ';
+                    }
+                    ?>
+                </div>
+            <?php endif; ?>
+
         </section>
 
 
-        <!-- Beginner Courses: array_filter -->
         <section id="beginner">
 
             <h2>Beginner Courses</h2>
@@ -188,40 +182,20 @@ $totalWeeks = getTotalWeeks($featuredCourses);
 
             <div class="course-grid">
 
+                <?php if (!$beginnerCourses): ?>
+                    <p>No records found.</p>
+                <?php endif; ?>
+
                 <?php foreach ($beginnerCourses as $course): ?>
 
-                    <article class="course-card">
-
-                        <img
-                            src="<?= htmlspecialchars($course['image']) ?>"
-                            alt="<?= htmlspecialchars($course['alt']) ?>">
-
-                        <h3>
-                            <?= htmlspecialchars($course['title']) ?>
-                        </h3>
-
-                        <p>
-                            <?= htmlspecialchars($course['description']) ?>
-                        </p>
-
-                        <span class="course-level">
-                            <?= htmlspecialchars($course['category']['Level']) ?>
-                        </span>
-
-                        <span class="course-duration">
-                            <?= htmlspecialchars($course['category']['Length']) ?>
-                        </span>
-
-                    </article>
+                    <?php $showActions = false; require __DIR__ . '/_card.php'; ?>
 
                 <?php endforeach; ?>
 
             </div>
 
         </section>
-
-
-        <!-- Course Summary: array_map -->
+ 
         <section id="summary">
 
             <h2>Course at a Glance</h2>
@@ -233,7 +207,7 @@ $totalWeeks = getTotalWeeks($featuredCourses);
                 <?php foreach ($courseSummaries as $summary): ?>
 
                     <li>
-                        <?= htmlspecialchars($summary) ?>
+                        <?= e($summary) ?>
                     </li>
 
                 <?php endforeach; ?>
@@ -242,21 +216,17 @@ $totalWeeks = getTotalWeeks($featuredCourses);
 
         </section>
 
-
-        <!-- Total Study Time: array_reduce -->
         <section id="study-time">
 
             <h2>Total Study Time</h2>
 
             <p>
                 Total study time:
-                <strong><?= htmlspecialchars(formatDuration($totalWeeks)) ?></strong>
+                <strong><?= e(formatDuration($totalWeeks)) ?></strong>
             </p>
 
         </section>
 
-
-        <!-- Study Notes -->
         <section id="notes">
 
             <h2>Study Notes</h2>
@@ -279,8 +249,6 @@ $totalWeeks = getTotalWeeks($featuredCourses);
 
         </section>
 
-
-        <!-- Tutorials -->
         <section id="tutorials">
 
             <h2>Video Tutorials</h2>
@@ -317,8 +285,6 @@ $totalWeeks = getTotalWeeks($featuredCourses);
 
     </div>
 
-
-    <!-- Sidebar -->
     <aside>
 
         <h2>Quick Information</h2>
@@ -360,14 +326,5 @@ $totalWeeks = getTotalWeeks($featuredCourses);
 </main>
 
 
-<footer>
 
-    <p>
-        Copyright &copy; 2026 BrainBridge.
-        All Rights Reserved.
-    </p>
-
-</footer>
-
-</body>
-</html>
+<?php require __DIR__ . '/footer.php'; ?>
